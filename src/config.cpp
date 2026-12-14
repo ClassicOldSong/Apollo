@@ -8,6 +8,7 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <mutex>
 #include <thread>
 #include <unordered_map>
 #include <utility>
@@ -1111,6 +1112,8 @@ namespace config {
     int_between_f(vars, "hevc_mode", video.hevc_mode, {0, 3});
     int_between_f(vars, "av1_mode", video.av1_mode, {0, 3});
     int_f(vars, "min_threads", video.min_threads);
+    int_between_f(vars, "stereo_remap", video.stereo_remap, {0, 4});
+    bool_f(vars, "stereo_swap_eyes", video.stereo_swap_eyes);
     string_f(vars, "sw_preset", video.sw.sw_preset);
     if (!video.sw.sw_preset.empty()) {
       video.sw.svtav1_preset = sw::svtav1_preset_from_view(video.sw.sw_preset);
@@ -1535,5 +1538,35 @@ namespace config {
 #endif
 
     return 0;
+  }
+  stereo_settings_t stereo_settings() {
+    static std::mutex mtx;
+    static auto next_check = std::chrono::steady_clock::time_point {};
+    static fs::file_time_type last_write {};
+
+    std::lock_guard lg {mtx};
+    auto now = std::chrono::steady_clock::now();
+    if (now >= next_check) {
+      next_check = now + std::chrono::seconds(2);
+      std::error_code ec;
+      auto write_time = fs::last_write_time(sunshine.config_file, ec);
+      if (!ec && write_time != last_write) {
+        bool first = last_write == fs::file_time_type {};
+        last_write = write_time;
+        if (!first) {
+          auto vars = parse_config(file_handler::read_file(sunshine.config_file.c_str()));
+          int mode = 0;
+          bool swap = false;
+          int_between_f(vars, "stereo_remap", mode, {0, 4});
+          bool_f(vars, "stereo_swap_eyes", swap);
+          if (mode != video.stereo_remap || swap != video.stereo_swap_eyes) {
+            BOOST_LOG(info) << "Stereo remap changed live: mode "sv << mode << (swap ? ", eyes swapped"sv : ""sv);
+          }
+          video.stereo_remap = mode;
+          video.stereo_swap_eyes = swap;
+        }
+      }
+    }
+    return {video.stereo_remap, video.stereo_swap_eyes};
   }
 }  // namespace config

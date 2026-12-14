@@ -149,6 +149,11 @@ namespace config {
     std::string fallback_mode;
     bool isolated_virtual_display_option;
     bool ignore_encoder_probe_failure;
+
+    /// Stereo pre-pass before encoding (Windows/D3D11 only), converts 3D Vision output to half SBS:
+    /// 0 = off, 1 = checkerboard, 2 = line interlaced.
+    int stereo_remap = 0;
+    bool stereo_swap_eyes = false;  ///< Swap left/right eye in the stereo pre-pass.
   };
 
   struct audio_t {
@@ -299,4 +304,16 @@ namespace config {
 
   int parse(int argc, char *argv[]);
   std::unordered_map<std::string, std::string> parse_config(const std::string_view &file_content);
+
+  /**
+   * Current stereo remap settings. Re-reads stereo_remap / stereo_swap_eyes from the config
+   * file when it changed (checked at most every 2 seconds), so they can be switched live.
+   * Cheap enough to call every frame; thread-safe.
+   */
+  struct stereo_settings_t {
+    int mode;
+    bool swap_eyes;
+  };
+
+  stereo_settings_t stereo_settings();
 }  // namespace config

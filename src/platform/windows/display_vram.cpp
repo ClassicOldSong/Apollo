@@ -127,6 +127,8 @@ namespace platf::dxgi {
   blob_t cursor_ps_hlsl;
   blob_t cursor_ps_normalize_white_hlsl;
   blob_t cursor_vs_hlsl;
+  blob_t stereo_remap_ps_hlsl;
+  blob_t stereo_remap_vs_hlsl;
 
   struct img_d3d_t: public platf::img_t {
     // These objects are owned by the display_t's ID3D11Device
@@ -443,8 +445,15 @@ namespace platf::dxgi {
           rtvs_cleared = true;
         }
 
-        // Draw captured frame
-        draw(img_ctx.encoder_input_res, out_Y_or_YUV_viewports, out_UV_viewport);
+        // Draw captured frame (optionally through the stereo remap pre-pass first)
+        ID3D11ShaderResourceView *input = img_ctx.encoder_input_res.get();
+        auto stereo = config::stereo_settings();
+        if (stereo.mode && stereo_remap_ps && update_stereo_remap_cb(stereo)) {
+          if (auto remapped = stereo_remap(img_ctx.encoder_texture.get(), input)) {
+            input = remapped;
+          }
+        }
+        draw(input, out_Y_or_YUV_viewports, out_UV_viewport);
 
         // Release encoder mutex to allow capture code to reuse this image
         img_ctx.encoder_mutex->ReleaseSync(0);
@@ -454,6 +463,88 @@ namespace platf::dxgi {
       }
 
       return 0;
+    }
+
+    /**
+     * @brief Stereo pre-pass: rearrange a checkerboard frame into half side-by-side.
+     * Renders the captured texture into an intermediate texture of the same size and format,
+     * which the regular YUV conversion then reads instead of the capture.
+     * @return SRV of the remapped frame, or nullptr on failure (caller falls back to the capture).
+     */
+    /**
+     * @brief (Re)create the immutable stereo remap constant buffer when the live settings changed.
+     * @return false if the buffer could not be created (pre-pass is skipped for this frame).
+     */
+    bool update_stereo_remap_cb(const config::stereo_settings_t &stereo) {
+      if (stereo_remap_cb && stereo.mode == stereo_remap_cb_mode && stereo.swap_eyes == stereo_remap_cb_swap) {
+        return true;
+      }
+      int32_t data[16 / sizeof(int32_t)] {stereo.mode, stereo.swap_eyes ? 1 : 0};  // aligned to 16-byte
+      stereo_remap_cb = make_buffer(device.get(), data);
+      if (!stereo_remap_cb) {
+        BOOST_LOG(error) << "Failed to create stereo remap constant buffer";
+        return false;
+      }
+      stereo_remap_cb_mode = stereo.mode;
+      stereo_remap_cb_swap = stereo.swap_eyes;
+      BOOST_LOG(info) << "Stereo remap active: "sv << (stereo.mode == 2 ? "line interlaced"sv : stereo.mode == 1 ? "checkerboard (raw)"sv : stereo.mode == 3 ? "checkerboard (4-neighbour)"sv : "checkerboard (left/right)"sv)
+                      << " -> half SBS"sv << (stereo.swap_eyes ? " (eyes swapped)"sv : ""sv);
+      return true;
+    }
+
+    ID3D11ShaderResourceView *stereo_remap(ID3D11Texture2D *src_texture, ID3D11ShaderResourceView *src) {
+      D3D11_TEXTURE2D_DESC src_desc;
+      src_texture->GetDesc(&src_desc);
+
+      if (!stereo_remap_tex || stereo_remap_desc.Width != src_desc.Width ||
+          stereo_remap_desc.Height != src_desc.Height || stereo_remap_desc.Format != src_desc.Format) {
+        stereo_remap_srv.reset();
+        stereo_remap_rtv.reset();
+        stereo_remap_tex.reset();
+
+        D3D11_TEXTURE2D_DESC desc {};
+        desc.Width = src_desc.Width;
+        desc.Height = src_desc.Height;
+        desc.MipLevels = 1;
+        desc.ArraySize = 1;
+        desc.Format = src_desc.Format;
+        desc.SampleDesc.Count = 1;
+        desc.Usage = D3D11_USAGE_DEFAULT;
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+
+        auto status = device->CreateTexture2D(&desc, nullptr, &stereo_remap_tex);
+        if (SUCCEEDED(status)) {
+          status = device->CreateShaderResourceView(stereo_remap_tex.get(), nullptr, &stereo_remap_srv);
+        }
+        if (SUCCEEDED(status)) {
+          status = device->CreateRenderTargetView(stereo_remap_tex.get(), nullptr, &stereo_remap_rtv);
+        }
+        if (FAILED(status)) {
+          BOOST_LOG(error) << "Stereo remap: failed to create intermediate texture: " << util::log_hex(status);
+          stereo_remap_srv.reset();
+          stereo_remap_rtv.reset();
+          stereo_remap_tex.reset();
+          stereo_remap_ps.reset();  // disable the pre-pass instead of failing every frame
+          return nullptr;
+        }
+        stereo_remap_desc = src_desc;
+      }
+
+      D3D11_VIEWPORT viewport {0.0f, 0.0f, (float) src_desc.Width, (float) src_desc.Height, 0.0f, 1.0f};
+
+      device_ctx->OMSetRenderTargets(1, &stereo_remap_rtv, nullptr);
+      device_ctx->PSSetShaderResources(0, 1, &src);
+      device_ctx->VSSetShader(stereo_remap_vs.get(), nullptr, 0);
+      device_ctx->PSSetShader(stereo_remap_ps.get(), nullptr, 0);
+      device_ctx->PSSetConstantBuffers(4, 1, &stereo_remap_cb);
+      device_ctx->RSSetViewports(1, &viewport);
+      device_ctx->Draw(3, 0);
+
+      // Unbind so the intermediate texture can be read as a shader resource by the next pass
+      ID3D11RenderTargetView *no_rtv = nullptr;
+      device_ctx->OMSetRenderTargets(1, &no_rtv, nullptr);
+
+      return stereo_remap_srv.get();
     }
 
     void apply_colorspace(const ::video::sunshine_colorspace_t &colorspace) {
@@ -579,6 +670,10 @@ namespace platf::dxgi {
           BOOST_LOG(error) << "Unable to create shaders because of the unrecognized surface format";
           return -1;
       }
+
+      // Always created so stereo_remap can be switched on live; the constant buffer is made on first use
+      create_vertex_shader_helper(stereo_remap_vs_hlsl, stereo_remap_vs);
+      create_pixel_shader_helper(stereo_remap_ps_hlsl, stereo_remap_ps);
 
 #undef create_vertex_shader_helper
 #undef create_pixel_shader_helper
@@ -954,6 +1049,17 @@ namespace platf::dxgi {
     vs_t convert_UV_vs;
     ps_t convert_UV_ps;
     ps_t convert_UV_fp16_ps;
+
+    // Stereo remap pre-pass (config::video.stereo_remap); stereo_remap_ps is null when disabled
+    vs_t stereo_remap_vs;
+    ps_t stereo_remap_ps;
+    buf_t stereo_remap_cb;
+    int stereo_remap_cb_mode = 0;
+    bool stereo_remap_cb_swap = false;
+    texture2d_t stereo_remap_tex;
+    shader_res_t stereo_remap_srv;
+    render_target_t stereo_remap_rtv;
+    D3D11_TEXTURE2D_DESC stereo_remap_desc {};
 
     std::array<D3D11_VIEWPORT, 3> out_Y_or_YUV_viewports, out_Y_or_YUV_viewports_for_clear;
     D3D11_VIEWPORT out_UV_viewport, out_UV_viewport_for_clear;
@@ -1970,6 +2076,8 @@ namespace platf::dxgi {
     compile_pixel_shader_helper(cursor_ps);
     compile_pixel_shader_helper(cursor_ps_normalize_white);
     compile_vertex_shader_helper(cursor_vs);
+    compile_pixel_shader_helper(stereo_remap_ps);
+    compile_vertex_shader_helper(stereo_remap_vs);
 
     BOOST_LOG(info) << "Compiled shaders"sv;
 

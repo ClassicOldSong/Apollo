@@ -5,7 +5,11 @@
 // local includes
 #include "display.h"
 #include "misc.h"
+#include "src/config.h"
 #include "src/logging.h"
+
+#include <algorithm>
+#include <vector>
 
 namespace platf {
   using namespace std::literals;
@@ -168,6 +172,100 @@ namespace platf::dxgi {
     }
   }
 
+  /**
+   * CPU version of stereo_remap_ps.hlsl for the software encoder path: turns a 3D Vision
+   * checkerboard (mode 1) or line interlaced (mode 2) frame into half side-by-side, in place.
+   * Works on 4-byte BGRA pixels.
+   */
+  static void stereo_remap_cpu(img_t &img) {
+    const auto stereo = config::stereo_settings();
+    const int mode = stereo.mode;
+    if (!mode || img.pixel_pitch != 4 || img.width < 2 || img.height < 2) {
+      return;
+    }
+    static int logged_mode = -1;
+    static bool logged_swap = false;
+    if (logged_mode != mode || logged_swap != stereo.swap_eyes) {
+      BOOST_LOG(info) << "Stereo remap active (CPU): mode "sv << mode << (stereo.swap_eyes ? ", eyes swapped"sv : ""sv);
+      logged_mode = mode;
+      logged_swap = stereo.swap_eyes;
+    }
+
+    const int w = img.width, h = img.height, pitch = img.row_pitch;
+    const unsigned swap = stereo.swap_eyes ? 1 : 0;
+    static thread_local std::vector<std::uint8_t> src;
+    src.assign(img.data, img.data + (std::size_t) pitch * h);
+    auto px = [&](int x, int y) {
+      return (const std::uint32_t *) &src[(std::size_t) y * pitch + (std::size_t) x * 4];
+    };
+
+    const int half = w / 2;
+    const int eye_rows = h / 2;
+    for (int y = 0; y < h; ++y) {
+      auto dst = (std::uint32_t *) (img.data + (std::size_t) y * pitch);
+
+      // mode 2 vertical interpolation is the same for the whole output row
+      int k0 = 0, k1 = 0, wt = 0;
+      if (mode == 2) {
+        float eye_y = std::max((y + 0.5f) * 0.5f - 0.5f, 0.0f);
+        k0 = std::min((int) eye_y, eye_rows - 1);
+        k1 = std::min(k0 + 1, eye_rows - 1);
+        wt = (int) ((eye_y - k0) * 256.0f + 0.5f);
+      }
+
+      for (int ox = 0; ox < w; ++ox) {
+        const unsigned right = ox >= half ? 1 : 0;
+        const int i = right ? ox - half : ox;
+        const unsigned eye = right ^ swap;
+
+        if (mode == 1) {  // checkerboard, raw: no reconstruction (rows offset by one pixel)
+          dst[ox] = *px(std::min(2 * i + (int) (((unsigned) y & 1) ^ eye), w - 1), y);
+          continue;
+        }
+        if (mode == 3 || mode == 4) {
+          // Same as the shader: sample at even column 2i; rows where this eye is on odd columns
+          // are rebuilt from the 4 nearest same-eye samples so vertical edges stay straight.
+          const int xc = std::min(2 * i, w - 2);
+          const unsigned phase = ((unsigned) y & 1) ^ eye;
+          if (!phase) {
+            dst[ox] = *px(xc, y);
+            continue;
+          }
+          const int xl = xc > 0 ? xc - 1 : xc + 1;
+          if (mode == 4) {
+            auto l = (const std::uint8_t *) px(xl, y), r = (const std::uint8_t *) px(xc + 1, y);
+            auto out = (std::uint8_t *) &dst[ox];
+            for (int ch = 0; ch < 4; ++ch) {
+              out[ch] = (std::uint8_t) ((l[ch] + r[ch] + 1) >> 1);
+            }
+            continue;
+          }
+          const int yu = y > 0 ? y - 1 : y + 1;
+          const int yd = y + 1 < h ? y + 1 : y - 1;
+          auto p0 = (const std::uint8_t *) px(xl, y), p1 = (const std::uint8_t *) px(xc + 1, y);
+          auto p2 = (const std::uint8_t *) px(xc, yu), p3 = (const std::uint8_t *) px(xc, yd);
+          auto out = (std::uint8_t *) &dst[ox];
+          for (int ch = 0; ch < 4; ++ch) {
+            out[ch] = (std::uint8_t) ((p0[ch] + p1[ch] + p2[ch] + p3[ch] + 2) >> 2);
+          }
+          continue;
+        }
+
+        const int x = std::min(2 * i, w - 2);
+        const int r0 = std::min(2 * k0 + (int) eye, h - 1);
+        const int r1 = std::min(2 * k1 + (int) eye, h - 1);
+        auto a0 = (const std::uint8_t *) px(x, r0), b0 = (const std::uint8_t *) px(x + 1, r0);
+        auto a1 = (const std::uint8_t *) px(x, r1), b1 = (const std::uint8_t *) px(x + 1, r1);
+        auto out = (std::uint8_t *) &dst[ox];
+        for (int ch = 0; ch < 4; ++ch) {
+          const int c0 = a0[ch] + b0[ch];  // 2x row-pair average
+          const int c1 = a1[ch] + b1[ch];
+          out[ch] = (std::uint8_t) ((c0 * (256 - wt) + c1 * wt + 256) >> 9);
+        }
+      }
+    }
+  }
+
   capture_e display_ddup_ram_t::snapshot(const pull_free_image_cb_t &pull_free_image_cb, std::shared_ptr<platf::img_t> &img_out, std::chrono::milliseconds timeout, bool cursor_visible) {
     HRESULT status;
     DXGI_OUTDUPL_FRAME_INFO frame_info;
@@ -306,6 +404,10 @@ namespace platf::dxgi {
 
     if (cursor_visible && cursor.visible) {
       blend_cursor(cursor, *img);
+    }
+
+    if (img && capture_format != DXGI_FORMAT_UNKNOWN) {
+      stereo_remap_cpu(*img);
     }
 
     if (img) {
