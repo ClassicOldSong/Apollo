@@ -1176,6 +1176,7 @@ namespace video {
 
     std::vector<std::string> display_names;
     int display_p = -1;
+    std::string preferred_display_name = proc::proc.display_name;
     std::shared_ptr<platf::display_t> disp;
     if (!proc::proc.display_name.empty()) {
       disp = platf::display(encoder.platform_formats->dev_type, proc::proc.display_name, capture_ctxs.front().config);
@@ -1183,10 +1184,13 @@ namespace video {
     if (!disp) {
       // Get all the monitor names now, rather than at boot, to
       // get the most up-to-date list available monitors
-      refresh_displays(encoder.platform_formats->dev_type, display_names, display_p);
+      refresh_displays(encoder.platform_formats->dev_type, display_names, display_p, preferred_display_name);
       disp = platf::display(encoder.platform_formats->dev_type, display_names[display_p], capture_ctxs.front().config);
       if (disp) {
-        proc::proc.display_name = display_names[display_p];
+        if (preferred_display_name.empty()) {
+          preferred_display_name = display_names[display_p];
+          proc::proc.display_name = preferred_display_name;
+        }
       } else {
         return;
       }
@@ -1370,23 +1374,28 @@ namespace video {
               std::this_thread::sleep_for(20ms);
             }
 
+            bool switched_display = false;
             while (capture_ctx_queue->running()) {
               // Release the display before reenumerating displays, since some capture backends
               // only support a single display session per device/application.
               disp.reset();
 
               // Refresh display names since a display removal might have caused the reinitialization
-              refresh_displays(encoder.platform_formats->dev_type, display_names, display_p, proc::proc.display_name);
+              refresh_displays(encoder.platform_formats->dev_type, display_names, display_p, preferred_display_name);
 
               // Process any pending display switch with the new list of displays
               if (switch_display_event->peek()) {
                 display_p = std::clamp(*switch_display_event->pop(), 0, (int) display_names.size() - 1);
+                preferred_display_name = display_names[display_p];
+                switched_display = true;
               }
 
               // reset_display() will sleep between retries
               reset_display(disp, encoder.platform_formats->dev_type, display_names[display_p], capture_ctxs.front().config);
               if (disp) {
-                proc::proc.display_name = display_names[display_p];
+                if (switched_display || proc::proc.display_name.empty()) {
+                  proc::proc.display_name = preferred_display_name;
+                }
                 break;
               }
             }
