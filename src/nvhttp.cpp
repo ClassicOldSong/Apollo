@@ -747,6 +747,26 @@ namespace nvhttp {
         sess.client.cert = util::from_hex_vec(get_arg(args, "clientcert"), true);
 
         BOOST_LOG(debug) << sess.client.cert;
+        if (auto existing = map_id_sess.find(sess.client.uniqueID); existing != std::end(map_id_sess)) {
+          auto &async_response = existing->second.async_insert_pin.response;
+          if ((async_response.has_left() && async_response.left()) || (async_response.has_right() && async_response.right())) {
+            pt::ptree cancel_tree;
+            cancel_tree.put("root.paired", 0);
+            cancel_tree.put("root.<xmlattr>.status_code", 400);
+            cancel_tree.put("root.<xmlattr>.status_message", "Superseded by a new pairing request");
+
+            std::ostringstream cancel_data;
+            pt::write_xml(cancel_data, cancel_tree);
+            if (async_response.has_left() && async_response.left()) {
+              async_response.left()->close_connection_after_response = true;
+              async_response.left()->write(cancel_data.str());
+            } else {
+              async_response.right()->close_connection_after_response = true;
+              async_response.right()->write(cancel_data.str());
+            }
+          }
+          map_id_sess.erase(existing);
+        }
         auto ptr = map_id_sess.emplace(sess.client.uniqueID, std::move(sess)).first;
 
         ptr->second.async_insert_pin.salt = std::move(get_arg(args, "salt"));
@@ -757,22 +777,26 @@ namespace nvhttp {
             one_time_pin.clear();
             otp_passphrase.clear();
             otp_device_name.clear();
+            remove_session(ptr->second);
+            tree.put("root.paired", 0);
             tree.put("root.<xmlattr>.status_code", 503);
             tree.put("root.<xmlattr>.status_message", "OTP auth not available.");
+            return;
           } else {
             auto hash = util::hex(crypto::hash(one_time_pin + ptr->second.async_insert_pin.salt + otp_passphrase), true);
 
             if (hash.to_string_view() == it->second) {
-
               if (!otp_device_name.empty()) {
-                ptr->second.client.name = std::move(otp_device_name);
+                ptr->second.client.name = otp_device_name;
               }
 
               getservercert(ptr->second, tree, one_time_pin);
 
-              one_time_pin.clear();
-              otp_passphrase.clear();
-              otp_device_name.clear();
+              if (tree.get<int>("root.paired", 0) == 1) {
+                one_time_pin.clear();
+                otp_passphrase.clear();
+                otp_device_name.clear();
+              }
               return;
             }
           }
@@ -853,30 +877,40 @@ namespace nvhttp {
       return false;
     }
 
-    auto &sess = std::begin(map_id_sess)->second;
-    getservercert(sess, tree, pin);
+    auto sess_it = std::find_if(std::begin(map_id_sess), std::end(map_id_sess), [](const auto &entry) {
+      const auto &resp = entry.second.async_insert_pin.response;
+      return entry.second.last_phase == PAIR_PHASE::NONE && ((resp.has_left() && resp.left()) || (resp.has_right() && resp.right()));
+    });
+    if (sess_it == std::end(map_id_sess)) {
+      return false;
+    }
 
+    auto &sess = sess_it->second;
     if (!name.empty()) {
       sess.client.name = name;
     }
+
+    auto async_response = std::move(sess.async_insert_pin.response);
+    sess.async_insert_pin.response = std::decay_t<decltype(async_response.left())>();
+
+    getservercert(sess, tree, pin);
 
     // response to the request for pin
     std::ostringstream data;
     pt::write_xml(data, tree);
 
-    auto &async_response = sess.async_insert_pin.response;
     if (async_response.has_left() && async_response.left()) {
+      async_response.left()->close_connection_after_response = true;
       async_response.left()->write(data.str());
     } else if (async_response.has_right() && async_response.right()) {
+      async_response.right()->close_connection_after_response = true;
       async_response.right()->write(data.str());
     } else {
       return false;
     }
 
-    // reset async_response
-    async_response = std::decay_t<decltype(async_response.left())>();
     // response to the current request
-    return true;
+    return tree.get<int>("root.paired", 0) == 1;
   }
 
   template<class T>
