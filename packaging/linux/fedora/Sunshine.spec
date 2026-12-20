@@ -62,12 +62,20 @@ BuildRequires: gcc13-c++
 %global gcc_version 13
 %global cuda_version 12.9.1
 %global cuda_build 575.57.08
-%elif %{?fedora} >= 42
+%elif 0%{?fedora} <= 43
+# f42/f43: system gcc 15, compat gcc14 available
 BuildRequires: gcc14
 BuildRequires: gcc14-c++
 %global gcc_version 14
 %global cuda_version 12.9.1
 %global cuda_build 575.57.08
+%else
+# f44+: system gcc 16, gcc14 dropped, compat gcc15 available; CUDA 12.9 caps host gcc at 14
+BuildRequires: gcc15
+BuildRequires: gcc15-c++
+%global gcc_version 15
+%global cuda_version 13.1.1
+%global cuda_build 590.48.01
 %endif
 
 %global cuda_dir %{_builddir}/cuda
@@ -161,18 +169,19 @@ function install_cuda() {
     --toolkitpath="%{cuda_dir}"
   rm "%{_builddir}/cuda.run"
 
-  # we need to patch math_functions.h on fedora 42
+  # glibc >= 2.41 (fedora 42+) conflicts with CUDA's math_functions.h; the patch depends on the CUDA major
   # see https://forums.developer.nvidia.com/t/error-exception-specification-is-incompatible-for-cospi-sinpi-cospif-sinpif-with-glibc-2-41/323591/3
-  if [ "%{?fedora}" -eq 42 ]; then
-    echo "Original math_functions.h:"
-    find "%{cuda_dir}" -name math_functions.h -exec cat {} \;
+  if [ "%{?fedora}" -ge 42 ]; then
+    # avoid "%%" parameter expansion here: rpm would collapse it to a single "%"
+    local cuda_major
+    cuda_major=$(echo "%{cuda_version}" | cut -d. -f1)
 
     # Apply the patch
     patch -p2 \
       --backup \
       --directory="%{cuda_dir}" \
       --verbose \
-      < "%{_builddir}/Sunshine/packaging/linux/patches/${architecture}/01-math_functions.patch"
+      < "%{_builddir}/Sunshine/packaging/linux/patches/${architecture}/cuda-${cuda_major}-math_functions.patch"
   fi
 }
 

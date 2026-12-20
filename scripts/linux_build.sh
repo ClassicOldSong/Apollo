@@ -366,24 +366,45 @@ function install_cuda() {
   echo "cuda url: ${url}"
   wget "$url" --progress=bar:force:noscroll -q --show-progress -O "${build_dir}/cuda.run"
   chmod a+x "${build_dir}/cuda.run"
-  "${build_dir}/cuda.run" --silent --toolkit --toolkitpath="${build_dir}/cuda" --no-opengl-libs --no-man-page --no-drm
+  # Fedora ships a system gcc newer than the one CUDA officially supports,
+  # so the runfile compiler check must be overridden (we pin gcc-${gcc_version} anyway).
+  local cuda_override_args=()
+  if [ "$distro" == "fedora" ]; then
+    cuda_override_args+=(--override)
+  fi
+  "${build_dir}/cuda.run" --silent --toolkit --toolkitpath="${build_dir}/cuda" --no-opengl-libs --no-man-page --no-drm \
+    "${cuda_override_args[@]}"
   rm "${build_dir}/cuda.run"
 
   # run cuda patches
   if [ "$cuda_patches" == 1 ]; then
     echo "Applying CUDA patches"
     local patch_dir="${script_dir}/../packaging/linux/patches/${architecture}"
-    if [ -d "$patch_dir" ]; then
-      for patch in "$patch_dir"/*.patch; do
-        echo "Applying patch: $patch"
+    local patch_file=""
+
+    # Select the patch based on the CUDA major version, not the distro version.
+    # glibc >= 2.41 declares some math functions noexcept, which conflicts with CUDA headers.
+    # see https://forums.developer.nvidia.com/t/error-exception-specification-is-incompatible-for-cospi-sinpi-cospif-sinpif-with-glibc-2-41/323591/3
+    local cuda_major="${cuda_version%%.*}"
+    if [ "$cuda_major" -eq 12 ]; then
+      patch_file="${patch_dir}/cuda-12-math_functions.patch"
+    elif [ "$cuda_major" -eq 13 ]; then
+      patch_file="${patch_dir}/cuda-13-math_functions.patch"
+    else
+      echo "Warning: no math_functions.h patch available for CUDA ${cuda_major}.x, skipping."
+    fi
+
+    if [ -n "$patch_file" ]; then
+      if [ -f "$patch_file" ]; then
+        echo "Applying patch: $patch_file"
         patch -p2 \
           --backup \
           --directory="${build_dir}/cuda" \
           --verbose \
-          < "$patch"
-      done
-    else
-      echo "No patches found for architecture: $architecture"
+          < "$patch_file"
+      else
+        echo "Patch file not found: $patch_file"
+      fi
     fi
   fi
 }
@@ -436,7 +457,7 @@ function run_step_deps() {
     add_ubuntu_deps
   elif [ "$distro" == "fedora" ]; then
     add_fedora_deps
-    ${sudo_cmd} dnf group install "$dev_tools_group" -y
+    ${sudo_cmd} dnf group install "development-tools" -y
   fi
 
   # Install the dependencies
@@ -450,6 +471,11 @@ function run_step_deps() {
   if [ "$distro" == "arch" ]; then
     export CC=gcc-14
     export CXX=g++-14
+  elif [ "$distro" == "fedora" ]; then
+    # Fedora's system gcc moves faster than the code base (BUILD_WERROR=ON);
+    # use the pinned compat compiler installed by add_fedora_deps.
+    export CC=gcc-${gcc_version}
+    export CXX=g++-${gcc_version}
   elif [ "$distro" == "debian" ] || [ "$distro" == "ubuntu" ]; then
     for file in "${gcc_alternative_files[@]}"; do
       file_path="/etc/alternatives/$file"
@@ -532,6 +558,12 @@ function run_step_cmake() {
     nvcc_path=$(detect_nvcc_path)
   fi
 
+  # the cmake step can run in its own invocation (--step=cmake), so set the compiler again
+  if [ "$distro" == "fedora" ]; then
+    export CC=gcc-${gcc_version}
+    export CXX=g++-${gcc_version}
+  fi
+
   # prepare CMAKE args
   cmake_args=(
     "-B=build"
@@ -574,6 +606,9 @@ function run_step_cmake() {
     cmake_args+=("-DSUNSHINE_ENABLE_CUDA=ON")
     if [ -n "$nvcc_path" ]; then
       cmake_args+=("-DCMAKE_CUDA_COMPILER:PATH=$nvcc_path")
+      if [ "$distro" == "fedora" ]; then
+        cmake_args+=("-DCMAKE_CUDA_HOST_COMPILER=gcc-${gcc_version}")
+      fi
     fi
   else
     cmake_args+=("-DSUNSHINE_ENABLE_CUDA=OFF")
@@ -590,8 +625,10 @@ function run_step_validation() {
   echo "Running step: Validation"
 
   # Run appstream validation, etc.
-  appstreamcli validate "build/dev.lizardbyte.app.Sunshine.metainfo.xml"
-  appstream-util validate "build/dev.lizardbyte.app.Sunshine.metainfo.xml"
+  # Offline: the metainfo points to a screenshot URL that now returns 404, and a build
+  # must not depend on remote URLs being reachable.
+  appstreamcli validate --no-net "build/dev.lizardbyte.app.Sunshine.metainfo.xml"
+  appstream-util validate --nonet "build/dev.lizardbyte.app.Sunshine.metainfo.xml"
   desktop-file-validate "build/dev.lizardbyte.app.Sunshine.desktop"
   if [ "$appimage_build" == 0 ]; then
     desktop-file-validate "build/dev.lizardbyte.app.Sunshine.terminal.desktop"
@@ -707,26 +744,34 @@ elif grep -q "Debian GNU/Linux 13 (trixie)" /etc/os-release; then
   cuda_build="575.57.08"
   gcc_version="14"
   nvm_node=0
-elif grep -q "PLATFORM_ID=\"platform:f41\"" /etc/os-release; then
+elif grep -q '^ID=fedora$' /etc/os-release; then
   distro="fedora"
-  version="41"
+  version=$(sed -n 's/^VERSION_ID=//p' /etc/os-release)
   package_update_command="${sudo_cmd} dnf update -y"
   package_install_command="${sudo_cmd} dnf install -y"
-  cuda_version="12.9.1"
-  cuda_build="575.57.08"
-  gcc_version="13"
   nvm_node=0
-  dev_tools_group="development-tools"
-elif grep -q "PLATFORM_ID=\"platform:f42\"" /etc/os-release; then
-  distro="fedora"
-  version="42"
-  package_update_command="${sudo_cmd} dnf update -y"
-  package_install_command="${sudo_cmd} dnf install -y"
-  cuda_version="12.9.1"
-  cuda_build="575.57.08"
-  gcc_version="14"
-  nvm_node=0
-  dev_tools_group="development-tools"
+  # every supported release has glibc >= 2.41, which needs the CUDA math_functions.h patch
+  cuda_patches=1
+  # Pinned compat compiler per release (checked against the Fedora repos):
+  #   f42: system gcc 15, compat gcc14 | f43: system gcc 15, compat gcc14
+  #   f44: system gcc 16, compat gcc15 | f45: system gcc 16, compat gcc15 (no gcc14 anymore)
+  # CUDA 12.9 supports host gcc <= 14, so releases pinned to gcc15 need CUDA 13.
+  case "$version" in
+    42|43)
+      gcc_version="14"
+      cuda_version="12.9.1"
+      cuda_build="575.57.08"
+      ;;
+    44|45)
+      gcc_version="15"
+      cuda_version="13.1.1"
+      cuda_build="590.48.01"
+      ;;
+    *)
+      echo "Unsupported Fedora version: ${version} (supported: 42-45)"
+      exit 1
+      ;;
+  esac
 elif grep -q "Ubuntu 22.04" /etc/os-release; then
   distro="ubuntu"
   version="22.04"
