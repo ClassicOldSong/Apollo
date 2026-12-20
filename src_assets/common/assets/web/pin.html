@@ -213,6 +213,7 @@
   import { initApp } from './init'
   import Navbar from './Navbar.vue'
   import Checkbox from './Checkbox.vue'
+  import { permissionMapping, permissionGroups, permToStr, checkPermission, isSuppressed } from './permissions.js'
 
   let resetOTPTimeout = null;
   const qrContainer = document.createElement('div');
@@ -239,117 +240,6 @@
       hostManuallySet = true;
     }
   }
-
-  /**
-   * Permissions:
-   enum class PERM: uint32_t {
-      _reserved        = 1,
-
-      _input           = _reserved << 8,   // Input permission group
-      input_controller = _input << 0,      // Allow controller input
-      input_touch      = _input << 1,      // Allow touch input
-      input_pen        = _input << 2,      // Allow pen input
-      input_mouse      = _input << 3,      // Allow mouse input
-      input_kbd        = _input << 4,      // Allow keyboard input
-      _all_inputs      = input_controller | input_touch | input_pen | input_mouse | input_kbd,
-
-      _operation       = _input << 8,      // Operation permission group
-      clipboard_set    = _operation << 0,  // Allow set clipboard from client
-      clipboard_read   = _operation << 1,  // Allow read clipboard from host
-      file_upload      = _operation << 2,  // Allow upload files to host
-      file_dwnload     = _operation << 3,  // Allow download files from host
-      server_cmd       = _operation << 4,  // Allow execute server cmd
-      _all_opeiations  = clipboard_set | clipboard_read | file_upload | file_dwnload | server_cmd,
-
-      _action          = _operation << 8,  // Action permission group
-      list             = _action << 0,     // Allow list apps
-      view             = _action << 1,     // Allow view streams
-      launch           = _action << 2,     // Allow launch apps
-      _allow_view      = view | launch,    // Launch contains view permission
-      _all_actions     = list | view | launch,
-
-      _default         = view | list,      // Default permissions for new clients
-      _no              = 0,                // No permissions are granted
-      _all             = _all_inputs | _all_opeiations | _all_actions, // All current permissions
-    };
-  */
-
-  const permissionMapping = {
-    // Input permission group
-    input_controller: 0x00000100,
-    input_touch: 0x00000200,
-    input_pen: 0x00000400,
-    input_mouse: 0x00000800,
-    input_kbd: 0x00001000,
-    _all_inputs: 0x00001F00,
-
-    // Operation permission group
-    clipboard_set: 0x00010000,
-    clipboard_read: 0x00020000,
-    file_upload: 0x00040000,
-    file_dwnload: 0x00080000,
-    server_cmd: 0x00100000,
-    _all_operations: 0x001F0000,
-
-    // Action permission group
-    list: 0x01000000,
-    view: 0x02000000,
-    launch: 0x04000000,
-    _allow_view: 0x06000000,
-    _all_actions: 0x07000000,
-
-    // Special permissions
-    _default: 0x03000000,
-    _no: 0x00000000,
-    _all: 0x071F1F00
-  };
-
-  const permissionGroups = [
-    { name: 'Action', permissions: [
-      {
-        name: 'list',
-        suppressed_by: ['view', 'launch']
-      }, {
-        name: 'view',
-        suppressed_by: ['launch']
-      }, {
-        name: 'launch',
-        suppressed_by: []
-      }
-    ] },
-    { name: 'Operation', permissions: [
-      {
-        name: 'clipboard_set',
-        suppressed_by: []
-      },
-      {
-        name: 'clipboard_read',
-        suppressed_by: []
-      },
-      {
-        name: 'server_cmd',
-        suppressed_by: []
-      }
-    ] },
-    { name: 'Input', permissions: [
-      {
-        name: 'input_controller',
-        suppressed_by: []
-      }, {
-        name: 'input_touch',
-        suppressed_by: []
-      }, {
-        name: 'input_pen',
-        suppressed_by: []
-      }, {
-        name: 'input_mouse',
-        suppressed_by: []
-      }, {
-        name: 'input_kbd',
-        suppressed_by: []
-      }
-    ] },
-  ];
 
   let currentEditingClient = null;
 
@@ -606,24 +496,9 @@
           }, 1000);
         });
       },
-      permToStr(perm) {
-        const permSegments = [];
-        permSegments.push((perm >> 24) & 0xFF);
-        permSegments.push((perm >> 16) & 0xFF);
-        permSegments.push((perm >> 8) & 0xFF);
-        return permSegments.map(seg => seg.toString(16).toUpperCase().padStart(2, '0')).join(' ');
-      },
-      checkPermission(perm, permission) {
-        return (perm & permissionMapping[permission]) !== 0;
-      },
-      isSuppressed(perm, permission, suppressed_by) {
-        for (const suppressed of suppressed_by) {
-          if (this.checkPermission(perm, suppressed)) {
-            return true;
-          }
-        }
-        return false;
-      },
+      permToStr,
+      checkPermission,
+      isSuppressed,
       togglePermission(client, permission) {
         client.editPerm ^= permissionMapping[permission];
       },
