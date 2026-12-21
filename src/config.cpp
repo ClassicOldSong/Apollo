@@ -601,6 +601,7 @@ namespace config {
     {},  // prep commands
     {},  // state commands
     {},  // server commands
+    static_cast<std::uint32_t>(crypto::PERM::_default),  // default_client_perm
   };
 
   bool endline(char ch) {
@@ -1296,6 +1297,12 @@ namespace config {
     bool_f(vars, "system_tray", sunshine.system_tray);
     bool_f(vars, "hide_tray_controls", sunshine.hide_tray_controls);
     bool_f(vars, "enable_pairing", sunshine.enable_pairing);
+    {
+      // Stored as a decimal crypto::PERM bitmask; bits outside the known permissions are dropped.
+      int perm = static_cast<int>(sunshine.default_client_perm);
+      int_f(vars, "default_client_perm", perm);
+      sunshine.default_client_perm = static_cast<std::uint32_t>(perm) & static_cast<std::uint32_t>(crypto::PERM::_all);
+    }
     bool_f(vars, "enable_discovery", sunshine.enable_discovery);
     bool_f(vars, "envvar_compatibility_mode", sunshine.envvar_compatibility_mode);
     bool_f(vars, "notify_pre_releases", sunshine.notify_pre_releases);

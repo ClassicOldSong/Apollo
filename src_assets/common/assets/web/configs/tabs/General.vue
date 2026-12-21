@@ -1,6 +1,7 @@
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import Checkbox from '../../Checkbox.vue'
+import { permissionMapping, permissionGroups, permToStr, checkPermission, isSuppressed } from '../../permissions.js'
 
 const props = defineProps({
   platform: String,
@@ -47,11 +48,29 @@ function removeCmd(cmdArr, index) {
   cmdArr.splice(index,1)
 }
 
+// Permissions granted to newly paired clients (the first client always gets full access).
+// sunshine.conf stores the value as text, so normalize it to a number.
+const parsePerm = (value) => {
+  const perm = typeof value === 'number' ? value : parseInt(value, 10)
+  return Number.isNaN(perm) ? permissionMapping._default : perm & permissionMapping._all
+}
+
+const defaultClientPerm = computed(() => parsePerm(config.value.default_client_perm))
+
+function toggleDefaultClientPerm(permission) {
+  config.value.default_client_perm = defaultClientPerm.value ^ permissionMapping[permission]
+}
+
+function setDefaultClientPerm(perm) {
+  config.value.default_client_perm = perm
+}
+
 onMounted(() => {
   // Set default value for enable_pairing if not present
   if (config.value.enable_pairing === undefined) {
     config.value.enable_pairing = "enabled"
   }
+  config.value.default_client_perm = parsePerm(config.value.default_client_perm)
 })
 </script>
 
@@ -212,6 +231,38 @@ onMounted(() => {
               v-model="config.enable_pairing"
               default="true"
     ></Checkbox>
+
+    <!-- Default Permissions for New Clients -->
+    <div id="default_client_perm" class="mb-3">
+      <label class="form-label">
+        {{ $t('config.default_client_perm') }}
+        <span class="badge ms-1" :class="defaultClientPerm >= permissionMapping.launch ? 'bg-danger' : 'bg-primary'">
+          [ {{ permToStr(defaultClientPerm) }} ]
+        </span>
+      </label>
+      <div class="d-flex flex-row flex-wrap align-items-start">
+        <div v-for="group in permissionGroups" class="d-flex flex-column me-4">
+          <div>{{ group.name }}:</div>
+          <button v-for="perm in group.permissions"
+                  type="button"
+                  class="my-1 btn btn-sm"
+                  :disabled="isSuppressed(defaultClientPerm, perm.name, perm.suppressed_by)"
+                  :class="(isSuppressed(defaultClientPerm, perm.name, perm.suppressed_by) || checkPermission(defaultClientPerm, perm.name)) ? 'btn-success' : 'btn-outline-secondary'"
+                  @click="toggleDefaultClientPerm(perm.name)">
+            {{ $t(`permissions.${perm.name}`) }}
+          </button>
+        </div>
+      </div>
+      <div class="mt-1">
+        <button type="button" class="btn btn-sm btn-outline-danger me-2" @click="setDefaultClientPerm(permissionMapping._all)">
+          {{ $t('config.default_client_perm_all') }}
+        </button>
+        <button type="button" class="btn btn-sm btn-outline-secondary" @click="setDefaultClientPerm(permissionMapping._default)">
+          {{ $t('config.default_client_perm_reset') }}
+        </button>
+      </div>
+      <div class="form-text">{{ $t('config.default_client_perm_desc') }}</div>
+    </div>
 
     <!-- Enable Discovery -->
     <Checkbox class="mb-3"

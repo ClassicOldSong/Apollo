@@ -288,6 +288,12 @@ namespace config {
     std::vector<prep_cmd_t> prep_cmds;
     std::vector<prep_cmd_t> state_cmds;
     std::vector<server_cmd_t> server_cmds;
+
+    /**
+     * @brief Permissions (a crypto::PERM bitmask) granted to newly paired clients.
+     * The first client paired with the server always gets full permissions.
+     */
+    std::uint32_t default_client_perm;
   };
 
   extern video_t video;
