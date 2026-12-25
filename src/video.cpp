@@ -828,7 +828,7 @@ namespace video {
         // SDR-specific options
         // config_t does not expose an H.264 profile selector; use the
         // supported high profile rather than referencing a nonexistent field.
-        {"profile"s, []() {
+        {"profile"s, [](const config_t &) {
            return "high"s;
          }},
       },
