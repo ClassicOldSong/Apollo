@@ -1,0 +1,98 @@
+name: Windows UCRT64 build and installer validation
+
+on:
+  push:
+    branches:
+      - feature/zako-clean-rebuild
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: zako-clean-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-ucrt64:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - name: Checkout Apollo and submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Set up Python for pinned CMake
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install pinned CMake
+        shell: pwsh
+        run: python -m pip install cmake==4.4.5
+
+      - name: Set up MSYS2 UCRT64 toolchain and dependencies
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          path-type: inherit
+          install: >-
+            git
+            mingw-w64-ucrt-x86_64-boost
+            mingw-w64-ucrt-x86_64-cppwinrt
+            mingw-w64-ucrt-x86_64-curl-winssl
+            mingw-w64-ucrt-x86_64-MinHook
+            mingw-w64-ucrt-x86_64-miniupnpc
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-nsis
+            mingw-w64-ucrt-x86_64-onevpl
+            mingw-w64-ucrt-x86_64-opus
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-toolchain
+            mingw-w64-ucrt-x86_64-nlohmann_json
+
+      - name: Pin OpenSSL to Apollo-compatible 3.6.5
+        run: |
+          pacman -U --noconfirm https://repo.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-openssl-3.6.5-1-any.pkg.tar.zst
+          pacman -Q mingw-w64-ucrt-x86_64-openssl
+          openssl version
+          pkg-config --modversion openssl
+
+      - name: Verify toolchain
+        run: |
+          cmake --version
+          ninja --version
+          g++ --version
+          node --version
+          npm --version
+          makensis -VERSION
+
+      - name: Configure Apollo with Windows unit tests
+        run: cmake -B build -G Ninja -S . -DBUILD_TESTS=ON
+
+      - name: Build Apollo and unit-test executable
+        run: cmake --build build --parallel
+
+      - name: Run unit tests
+        run: ./build/tests/test_sunshine.exe
+
+      - name: Build NSIS installer
+        run: cpack -G NSIS --config ./build/CPackConfig.cmake
+
+      - name: Upload Windows installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: Apollo-Windows-NSIS
+          path: |
+            build/*.exe
+            build/*.zip
+          if-no-files-found: error
