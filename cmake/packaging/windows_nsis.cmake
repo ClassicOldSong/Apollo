@@ -68,7 +68,9 @@ set(CPACK_NSIS_DELETE_ICONS_EXTRA
         ")
 
 # Checking for previous installed versions
-set(CPACK_NSIS_ENABLE_UNINSTALL_BEFORE_INSTALL "ON")
+# Upgrade in place: do not uninstall the previous Apollo installation first.
+# This prevents an Apollo update from removing separately managed Zako components.
+set(CPACK_NSIS_ENABLE_UNINSTALL_BEFORE_INSTALL "OFF")
 
 # set(CPACK_NSIS_HELP_LINK "https://docs.lizardbyte.dev/projects/sunshine/latest/md_docs_2getting__started.html")
 # set(CPACK_NSIS_URL_INFO_ABOUT "${CMAKE_PROJECT_HOMEPAGE_URL}")
