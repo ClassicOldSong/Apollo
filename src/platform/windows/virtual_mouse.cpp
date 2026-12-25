@@ -589,6 +589,9 @@ namespace platf {
       if (!dev.impl->open()) {
         VMOUSE_LOG(info) << "vmouse: Virtual mouse driver not available, "
                             "falling back to SendInput"sv;
+        // Keep the existing reconnect/liveness worker alive even when Apollo
+        // starts before the Zako device is present.
+        dev.impl->start_flush_thread();
       }
       return dev;
     }
