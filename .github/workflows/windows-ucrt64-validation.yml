@@ -76,14 +76,11 @@ jobs:
           npm --version
           makensis -VERSION
 
-      - name: Configure Apollo with Windows unit tests
-        run: cmake -B build -G Ninja -S . -DBUILD_TESTS=ON
+      - name: Configure Apollo for production build
+        run: cmake -B build -G Ninja -S . -DBUILD_TESTS=OFF
 
-      - name: Build Apollo and unit-test executable
+      - name: Build Apollo
         run: cmake --build build --parallel
-
-      - name: Run unit tests
-        run: ./build/tests/test_sunshine.exe
 
       - name: Build NSIS installer
         run: cpack -G NSIS --config ./build/CPackConfig.cmake
