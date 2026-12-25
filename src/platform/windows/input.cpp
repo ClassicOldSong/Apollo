@@ -8,6 +8,9 @@
 #include <Windows.h>
 
 // standard includes
+#include <algorithm>
+#include <memory>
+#include <mutex>
 #include <cmath>
 #include <thread>
 
@@ -21,6 +24,7 @@
 #include "src/globals.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
+#include "virtual_mouse.h"
 
 #ifdef __MINGW32__
 // DECLARE_HANDLE(HSYNTHETICPOINTERDEVICE);
@@ -446,6 +450,11 @@ namespace platf {
     }
 
     vigem_t *vigem;
+    std::unique_ptr<vmouse::device_t> zako_mouse;
+    // Protect press/release ownership if input callbacks arrive concurrently.
+    std::mutex mouse_button_route_mutex;
+    bool zako_button_routes[5] {};
+    bool sendinput_button_routes[5] {};
 
     decltype(CreateSyntheticPointerDevice) *fnCreateSyntheticPointerDevice;
     decltype(InjectSyntheticPointerInput) *fnInjectSyntheticPointerInput;
@@ -460,6 +469,10 @@ namespace platf {
     if (raw.vigem->init()) {
       delete raw.vigem;
       raw.vigem = nullptr;
+    }
+
+    if (config::input.mouse_mode == "zako") {
+      raw.zako_mouse = std::make_unique<vmouse::device_t>(vmouse::create());
     }
 
     // Get pointers to virtual touch/pen input functions (Win10 1809+)
@@ -532,15 +545,31 @@ namespace platf {
   }
 
   void move_mouse(input_t &input, int deltaX, int deltaY) {
+    auto &raw = *(input_raw_t *) input.get();
+    if (config::input.mouse_mode == "zako" && raw.zako_mouse && raw.zako_mouse->is_available()) {
+      int remaining_x = deltaX;
+      int remaining_y = deltaY;
+      while (remaining_x != 0 || remaining_y != 0) {
+        const auto dx = static_cast<int16_t>(std::clamp(remaining_x, -32767, 32767));
+        const auto dy = static_cast<int16_t>(std::clamp(remaining_y, -32767, 32767));
+        if (!raw.zako_mouse->move(dx, dy)) {
+          break;
+        }
+        remaining_x -= dx;
+        remaining_y -= dy;
+      }
+      if (remaining_x == 0 && remaining_y == 0) {
+        return;
+      }
+      deltaX = remaining_x;
+      deltaY = remaining_y;
+    }
+
     INPUT i {};
-
     i.type = INPUT_MOUSE;
-    auto &mi = i.mi;
-
-    mi.dwFlags = MOUSEEVENTF_MOVE;
-    mi.dx = deltaX;
-    mi.dy = deltaY;
-
+    i.mi.dwFlags = MOUSEEVENTF_MOVE;
+    i.mi.dx = deltaX;
+    i.mi.dy = deltaY;
     send_input(i);
   }
 
@@ -559,11 +588,41 @@ namespace platf {
   }
 
   void button_mouse(input_t &input, int button, bool release) {
-    INPUT i {};
+    auto &raw = *(input_raw_t *) input.get();
+    std::lock_guard<std::mutex> route_lk(raw.mouse_button_route_mutex);
+    const int index = button - 1;
+    if (index >= 0 && index < 5) {
+      const uint8_t zako_mask[] {
+        vmouse::BTN_LEFT, vmouse::BTN_MIDDLE, vmouse::BTN_RIGHT,
+        vmouse::BTN_SIDE, vmouse::BTN_EXTRA
+      };
 
+      if (!release && (raw.zako_button_routes[index] || raw.sendinput_button_routes[index])) {
+        return;
+      }
+      if (release && raw.zako_button_routes[index]) {
+        raw.zako_button_routes[index] = false;
+        if (raw.zako_mouse) {
+          // Do not send an unmatched SendInput release if this press went through Zako.
+          raw.zako_mouse->button(zako_mask[index], true);
+        }
+        return;
+      }
+      if (release && raw.sendinput_button_routes[index]) {
+        raw.sendinput_button_routes[index] = false;
+      } else if (!release && config::input.mouse_mode == "zako" &&
+                 raw.zako_mouse && raw.zako_mouse->is_available() &&
+                 raw.zako_mouse->button(zako_mask[index], false)) {
+        raw.zako_button_routes[index] = true;
+        return;
+      } else if (!release) {
+        raw.sendinput_button_routes[index] = true;
+      }
+    }
+
+    INPUT i {};
     i.type = INPUT_MOUSE;
     auto &mi = i.mi;
-
     if (button == 1) {
       mi.dwFlags = release ? MOUSEEVENTF_LEFTUP : MOUSEEVENTF_LEFTDOWN;
     } else if (button == 2) {
@@ -577,31 +636,48 @@ namespace platf {
       mi.dwFlags = release ? MOUSEEVENTF_XUP : MOUSEEVENTF_XDOWN;
       mi.mouseData = XBUTTON2;
     }
-
     send_input(i);
   }
 
   void scroll(input_t &input, int distance) {
+    auto &raw = *(input_raw_t *) input.get();
+    if (config::input.mouse_mode == "zako" && raw.zako_mouse && raw.zako_mouse->is_available()) {
+      int remaining = distance;
+      while (remaining != 0) {
+        const auto part = static_cast<int8_t>(std::clamp(remaining, -127, 127));
+        if (!raw.zako_mouse->scroll(part)) {
+          break;
+        }
+        remaining -= part;
+      }
+      if (remaining == 0) return;
+      distance = remaining;
+    }
     INPUT i {};
-
     i.type = INPUT_MOUSE;
-    auto &mi = i.mi;
-
-    mi.dwFlags = MOUSEEVENTF_WHEEL;
-    mi.mouseData = distance;
-
+    i.mi.dwFlags = MOUSEEVENTF_WHEEL;
+    i.mi.mouseData = distance;
     send_input(i);
   }
 
   void hscroll(input_t &input, int distance) {
+    auto &raw = *(input_raw_t *) input.get();
+    if (config::input.mouse_mode == "zako" && raw.zako_mouse && raw.zako_mouse->is_available()) {
+      int remaining = distance;
+      while (remaining != 0) {
+        const auto part = static_cast<int8_t>(std::clamp(remaining, -127, 127));
+        if (!raw.zako_mouse->hscroll(part)) {
+          break;
+        }
+        remaining -= part;
+      }
+      if (remaining == 0) return;
+      distance = remaining;
+    }
     INPUT i {};
-
     i.type = INPUT_MOUSE;
-    auto &mi = i.mi;
-
-    mi.dwFlags = MOUSEEVENTF_HWHEEL;
-    mi.mouseData = distance;
-
+    i.mi.dwFlags = MOUSEEVENTF_HWHEEL;
+    i.mi.mouseData = distance;
     send_input(i);
   }
 

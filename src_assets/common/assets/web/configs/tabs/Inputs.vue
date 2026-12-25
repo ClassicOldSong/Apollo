@@ -159,6 +159,16 @@ const config = ref(props.config)
               default="true"
     ></Checkbox>
 
+    <!-- Mouse backend selection (Windows only) -->
+    <div class="mb-3" v-if="config.mouse === 'enabled' && platform === 'windows'">
+      <label for="mouse_mode" class="form-label">{{ $t('config.mouse_mode') }}</label>
+      <select id="mouse_mode" class="form-select" v-model="config.mouse_mode">
+        <option value="sendinput">{{ $t('config.mouse_mode_sendinput') }}</option>
+        <option value="zako">{{ $t('config.mouse_mode_zako') }}</option>
+      </select>
+      <div class="form-text">{{ $t('config.mouse_mode_desc') }}</div>
+    </div>
+
     <!-- High resolution scrolling support -->
     <Checkbox v-if="config.mouse === 'enabled'"
               class="mb-3"

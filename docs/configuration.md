@@ -636,6 +636,40 @@ editing the `conf` file in a text editor. Use the examples as reference.
     </tr>
 </table>
 
+### mouse_mode
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Select the Windows mouse input backend. Zako requires the Zako Virtual Mouse driver.
+            If Zako is unavailable, Apollo falls back to SendInput for mouse events.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            sendinput
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            mouse_mode = zako
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Choices</td>
+        <td>sendinput</td>
+        <td>Use the Windows SendInput API (default).</td>
+    </tr>
+    <tr>
+        <td></td>
+        <td>zako</td>
+        <td>Send mouse input through the Zako Virtual Mouse device.</td>
+    </tr>
+</table>
+
 ### high_resolution_scrolling
 
 <table>

@@ -4,6 +4,68 @@ install(TARGETS sunshine RUNTIME DESTINATION "." COMPONENT application)
 # Hardening: include zlib1.dll (loaded via LoadLibrary() in openssl's libcrypto.a)
 install(FILES "${ZLIB}" DESTINATION "." COMPONENT application)
 
+# Zako Virtual Mouse driver and nefcon helper (pinned release assets).
+set(ZAKO_STAGE_DIR "${CMAKE_BINARY_DIR}/zako-vmouse")
+set(ZAKO_DRIVER_DIR "${ZAKO_STAGE_DIR}/driver")
+set(NEFCON_ARCHIVE "${ZAKO_STAGE_DIR}/nefcon_v1.18.74.zip")
+file(MAKE_DIRECTORY "${ZAKO_DRIVER_DIR}")
+
+set(ZAKO_RELEASE_URL "https://github.com/AlkaidLab/zako-vmouse-release/releases/download/v1.3.2")
+foreach(ZAKO_ASSET IN ITEMS
+        "ZakoVirtualMouse.cat|9e2118bc24f3d4d4382197d81a02c0924e85c7546385c8d678a4b5c025d2543c"
+        "ZakoVirtualMouse.cer|5345f6ee35a9907c84e96e5f4575e8950a498513b35685f1811185f8b44868b7"
+        "ZakoVirtualMouse.dll|d85afe625e100e1d702737e153ad995a8cce21d5f264170d13781fb392e98ce4"
+        "ZakoVirtualMouse.inf|0c42096ad1321ac6bc1c8b398ac3f6c3df990b1d7c4cccd9da3c1ec2c54e7fbd")
+    string(REPLACE "|" ";" ZAKO_ASSET_PARTS "${ZAKO_ASSET}")
+    list(GET ZAKO_ASSET_PARTS 0 ZAKO_ASSET_NAME)
+    list(GET ZAKO_ASSET_PARTS 1 ZAKO_ASSET_HASH)
+    file(DOWNLOAD
+            "${ZAKO_RELEASE_URL}/${ZAKO_ASSET_NAME}"
+            "${ZAKO_DRIVER_DIR}/${ZAKO_ASSET_NAME}"
+            EXPECTED_HASH "SHA256=${ZAKO_ASSET_HASH}"
+            TLS_VERIFY ON
+            TIMEOUT 60
+            STATUS ZAKO_DOWNLOAD_STATUS)
+    list(GET ZAKO_DOWNLOAD_STATUS 0 ZAKO_DOWNLOAD_CODE)
+    if(NOT ZAKO_DOWNLOAD_CODE EQUAL 0)
+        message(FATAL_ERROR "Failed to download pinned Zako asset ${ZAKO_ASSET_NAME}: ${ZAKO_DOWNLOAD_STATUS}")
+    endif()
+endforeach()
+
+file(DOWNLOAD
+        "https://github.com/nefarius/nefcon/releases/download/v1.18.74/nefcon_v1.18.74.zip"
+        "${NEFCON_ARCHIVE}"
+        EXPECTED_HASH "SHA256=625abcdea9e84577d094ab65a8542c9977eb50f2371d216961af01cf4901f172"
+        TLS_VERIFY ON
+        TIMEOUT 60
+        STATUS NEFCON_DOWNLOAD_STATUS)
+list(GET NEFCON_DOWNLOAD_STATUS 0 NEFCON_DOWNLOAD_CODE)
+if(NOT NEFCON_DOWNLOAD_CODE EQUAL 0)
+    message(FATAL_ERROR "Failed to download pinned nefcon archive: ${NEFCON_DOWNLOAD_STATUS}")
+endif()
+set(NEFCON_EXTRACT_DIR "${ZAKO_STAGE_DIR}/nefcon")
+file(ARCHIVE_EXTRACT INPUT "${NEFCON_ARCHIVE}" DESTINATION "${NEFCON_EXTRACT_DIR}")
+file(GLOB_RECURSE NEFCONW_CANDIDATES "${NEFCON_EXTRACT_DIR}/x64/nefconw.exe")
+if(NOT NEFCONW_CANDIDATES)
+    message(FATAL_ERROR "Pinned nefcon archive did not contain x64/nefconw.exe")
+endif()
+list(GET NEFCONW_CANDIDATES 0 NEFCONW_EXE)
+
+install(DIRECTORY "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/misc/vmouse/"
+        DESTINATION "scripts/vmouse"
+        COMPONENT assets
+        PATTERN "driver" EXCLUDE)
+install(FILES
+        "${ZAKO_DRIVER_DIR}/ZakoVirtualMouse.cat"
+        "${ZAKO_DRIVER_DIR}/ZakoVirtualMouse.cer"
+        "${ZAKO_DRIVER_DIR}/ZakoVirtualMouse.dll"
+        "${ZAKO_DRIVER_DIR}/ZakoVirtualMouse.inf"
+        DESTINATION "scripts/vmouse/driver"
+        COMPONENT assets)
+install(FILES "${NEFCONW_EXE}"
+        DESTINATION "tools"
+        COMPONENT application)
+
 # ViGEmBus installer
 set(VIGEMBUS_INSTALLER "${CMAKE_BINARY_DIR}/vigembus_installer.exe")
 file(DOWNLOAD
