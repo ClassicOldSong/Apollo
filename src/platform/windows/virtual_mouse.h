@@ -1,6 +1,11 @@
 /**
  * @file src/platform/windows/virtual_mouse.h
  * @brief Zako Virtual Mouse client interface.
+
+ *
+ * Based on AlkaidLab/foundation-sunshine at commit
+ * a4ac74066b0b9e0db2f1c90da0b1555149c419e5 (GPL-3.0).
+ * Apollo-specific integration changes are documented in this file's history.
  *
  * Communicates with the UMDF virtual mouse driver via standard HID output reports.
  * When the driver is not available, provides a no-op fallback (caller should
