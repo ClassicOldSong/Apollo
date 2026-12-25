@@ -8,6 +8,8 @@
 #include <Windows.h>
 
 // standard includes
+#include <algorithm>
+#include <memory>
 #include <cmath>
 #include <thread>
 
