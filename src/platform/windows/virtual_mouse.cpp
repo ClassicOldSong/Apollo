@@ -159,7 +159,7 @@ namespace platf {
 
       // Serialize writes to the HID handle so the flush thread and synchronous
       // button/scroll paths don't race each other.
-      std::mutex send_mutex;
+      mutable std::mutex send_mutex;
 
       // Throttle reopen attempts after the device disconnects (e.g. driver
       // re-enumeration via `pnputil /remove-device` + `devcon install`).
@@ -493,7 +493,13 @@ namespace platf {
 
     bool
     device_t::is_available() const {
-      return impl && impl->hDevice != INVALID_HANDLE_VALUE;
+      if (!impl) {
+        return false;
+      }
+      // hDevice is opened/closed under send_mutex by the reconnect and send paths.
+      // Take the same lock here to avoid racing those paths while checking availability.
+      std::lock_guard<std::mutex> send_lk(impl->send_mutex);
+      return impl->hDevice != INVALID_HANDLE_VALUE;
     }
 
     bool
