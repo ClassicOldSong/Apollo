@@ -581,6 +581,9 @@ namespace platf {
         vmouse::BTN_SIDE, vmouse::BTN_EXTRA
       };
 
+      if (!release && (raw.zako_button_routes[index] || raw.sendinput_button_routes[index])) {
+        return;
+      }
       if (release && raw.zako_button_routes[index]) {
         raw.zako_button_routes[index] = false;
         if (raw.zako_mouse) {
