@@ -1,6 +1,11 @@
 /**
  * @file src/platform/windows/virtual_mouse.cpp
  * @brief Zako Virtual Mouse client implementation.
+
+ *
+ * Based on AlkaidLab/foundation-sunshine at commit
+ * a4ac74066b0b9e0db2f1c90da0b1555149c419e5 (GPL-3.0).
+ * Apollo-specific integration changes are documented in this file's history.
  *
  * Finds and opens the Zako Virtual Mouse HID device by matching
  * VID/PID, then sends mouse data via HID output reports.
