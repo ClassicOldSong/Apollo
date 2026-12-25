@@ -544,10 +544,22 @@ namespace platf {
   void move_mouse(input_t &input, int deltaX, int deltaY) {
     auto &raw = *(input_raw_t *) input.get();
     if (config::input.mouse_mode == "zako" && raw.zako_mouse && raw.zako_mouse->is_available()) {
-      const auto dx = static_cast<int16_t>(std::clamp(deltaX, -32767, 32767));
-      const auto dy = static_cast<int16_t>(std::clamp(deltaY, -32767, 32767));
-      raw.zako_mouse->move(dx, dy);
-      return;
+      int remaining_x = deltaX;
+      int remaining_y = deltaY;
+      while (remaining_x != 0 || remaining_y != 0) {
+        const auto dx = static_cast<int16_t>(std::clamp(remaining_x, -32767, 32767));
+        const auto dy = static_cast<int16_t>(std::clamp(remaining_y, -32767, 32767));
+        if (!raw.zako_mouse->move(dx, dy)) {
+          break;
+        }
+        remaining_x -= dx;
+        remaining_y -= dy;
+      }
+      if (remaining_x == 0 && remaining_y == 0) {
+        return;
+      }
+      deltaX = remaining_x;
+      deltaY = remaining_y;
     }
 
     INPUT i {};
