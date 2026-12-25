@@ -10,6 +10,7 @@
 // standard includes
 #include <algorithm>
 #include <memory>
+#include <mutex>
 #include <cmath>
 #include <thread>
 
@@ -450,6 +451,8 @@ namespace platf {
 
     vigem_t *vigem;
     std::unique_ptr<vmouse::device_t> zako_mouse;
+    // Protect press/release ownership if input callbacks arrive concurrently.
+    std::mutex mouse_button_route_mutex;
     bool zako_button_routes[5] {};
     bool sendinput_button_routes[5] {};
 
@@ -586,6 +589,7 @@ namespace platf {
 
   void button_mouse(input_t &input, int button, bool release) {
     auto &raw = *(input_raw_t *) input.get();
+    std::lock_guard<std::mutex> route_lk(raw.mouse_button_route_mutex);
     const int index = button - 1;
     if (index >= 0 && index < 5) {
       const uint8_t zako_mask[] {
