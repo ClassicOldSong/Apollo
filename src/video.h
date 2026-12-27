@@ -247,19 +247,19 @@ namespace video {
     virtual size_t data_size() = 0;
 
     struct replace_t {
-      std::string_view old;
-      std::string_view _new;
+      std::string old;
+      std::string _new;
 
       KITTY_DEFAULT_CONSTR_MOVE(replace_t)
 
-      replace_t(std::string_view old, std::string_view _new) noexcept:
-          old {std::move(old)},
-          _new {std::move(_new)} {
+      replace_t(std::string_view old, std::string_view _new):
+          old {old},
+          _new {_new} {
       }
     };
 
-    std::vector<replace_t> *replacements = nullptr;
-    void *channel_data = nullptr;
+    std::vector<replace_t> replacements;
+    std::shared_ptr<void> channel_data;
     bool after_ref_frame_invalidation = false;
     std::optional<std::chrono::steady_clock::time_point> frame_timestamp;
   };
@@ -344,7 +344,7 @@ namespace video {
   void capture(
     safe::mail_t mail,
     config_t config,
-    void *channel_data
+    std::shared_ptr<void> channel_data
   );
 
   bool validate_encoder(encoder_t &encoder, bool expect_failure);

@@ -1880,6 +1880,89 @@ editing the `conf` file in a text editor. Use the examples as reference.
     </tr>
 </table>
 
+### pacing_max_bitrate_kbps
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Cap on the rate at which video packets are sent, in kilobits per second. Video is normally sent in
+            bursts at 80% of 1 Gbps, which can overflow the buffer of a switch port feeding a 100 Mbps client.
+            Set it above the stream bitrate, but below the speed of the slowest link. 0 keeps the default pacing.
+            If it is lower than the stream bitrate (plus FEC), Apollo raises it just above that.
+            Paced sessions share a sender thread, so concurrent paced clients can delay each other.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            0
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Range</td>
+        <td colspan="2">0-10000000</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            pacing_max_bitrate_kbps = 85000
+            @endcode</td>
+    </tr>
+</table>
+
+### video_max_batch_size_kb
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Largest amount of video data handed to the network adapter at once, in KB.
+            Smaller batches make smaller bursts.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            64
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Range</td>
+        <td colspan="2">1-64</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            video_max_batch_size_kb = 16
+            @endcode</td>
+    </tr>
+</table>
+
+### pacing_client_ips
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Client IP addresses that `pacing_max_bitrate_kbps` and `video_max_batch_size_kb` apply to.
+            Other clients use the defaults. If empty, the settings apply to every client.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            []
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            pacing_client_ips = [192.168.1.50, 192.168.1.51]
+            @endcode</td>
+    </tr>
+</table>
+
 ### qp
 
 <table>
