@@ -4,11 +4,13 @@
  */
 
 // standard includes
+#include <algorithm>
 #include <fstream>
 #include <future>
 #include <queue>
 
 // lib includes
+#include <boost/algorithm/string/trim.hpp>
 #include <boost/endian/arithmetic.hpp>
 #include <openssl/err.h>
 
@@ -34,6 +36,7 @@ extern "C" {
 #include "system_tray.h"
 #include "thread_safe.h"
 #include "utility.h"
+#include "video_pacing.h"
 
 #define IDX_START_A 0
 #define IDX_START_B 1
@@ -347,7 +350,7 @@ namespace stream {
     control_server_t control_server;
   };
 
-  struct session_t {
+  struct session_t: std::enable_shared_from_this<session_t> {
     config_t config;
 
     safe::mail_t mail;
@@ -376,6 +379,10 @@ namespace stream {
       safe::mail_raw_t::event_t<std::pair<int64_t, int64_t>> invalidate_ref_frames_events;
 
       std::unique_ptr<platf::deinit_t> qos;
+
+      std::uint64_t pacing_bps;  // 0 = default LAN pacing
+      std::size_t max_batch_bytes;
+      std::chrono::steady_clock::time_point next_frame_start;
     } video;
 
     struct {
@@ -1324,9 +1331,10 @@ namespace stream {
     }
   }
 
-  void videoBroadcastThread(udp::socket &sock) {
+  // Sends the video frames from `packets`. Frames of sessions with their own pacing rate are
+  // handed over to `paced_packets` (if given) and sent by another thread.
+  void videoSendThread(udp::socket &sock, safe::mail_raw_t::queue_t<video::packet_t> packets, safe::mail_raw_t::queue_t<video::packet_t> paced_packets) {
     auto shutdown_event = mail::man->event<bool>(mail::broadcast_shutdown);
-    auto packets = mail::man->queue<video::packet_t>(mail::video_packets);
     auto video_epoch = std::chrono::steady_clock::now();
 
     // Video traffic is sent on this thread
@@ -1343,6 +1351,9 @@ namespace stream {
     auto timer = platf::create_high_precision_timer();
     if (!timer || !*timer) {
       BOOST_LOG(error) << "Failed to create timer, aborting video broadcast thread";
+      shutdown_event->raise(true);
+      packets->stop();
+      mail::man->queue<video::packet_t>(mail::video_packets)->stop();
       return;
     }
 
@@ -1353,9 +1364,18 @@ namespace stream {
         break;
       }
 
+      auto session = static_cast<session_t *>(packet->channel_data.get());
+      if (paced_packets && session->video.pacing_bps) {
+        paced_packets->raise(std::move(packet));
+        continue;
+      }
+      // Don't spend pacing delays on the frames of a session that is shutting down
+      if (session->state.load(std::memory_order_relaxed) != session::state_e::RUNNING) {
+        continue;
+      }
+
       frame_network_latency_logger.first_point_now();
 
-      auto session = (session_t *) packet->channel_data;
       auto lowseq = session->video.lowseq;
 
       std::string_view payload {(char *) packet->data(), packet->data_size()};
@@ -1365,8 +1385,8 @@ namespace stream {
       // We need to know the final frame size to calculate the last packet size, and we
       // must avoid matching replacements against the frame header or any other non-video
       // part of the payload.
-      if (packet->is_idr() && packet->replacements) {
-        for (auto &replacement : *packet->replacements) {
+      if (packet->is_idr()) {
+        for (auto &replacement : packet->replacements) {
           auto frame_old = replacement.old;
           auto frame_new = replacement._new;
 
@@ -1462,19 +1482,31 @@ namespace stream {
       try {
         // Use around 80% of 1Gbps          1Gbps            percent    ms     packet      byte
         size_t ratecontrol_packets_in_1ms = std::giga::num * 80 / 100 / 1000 / blocksize / 8;
+        size_t ratecontrol_packets_per_wait = ratecontrol_packets_in_1ms;
+
+        if (session->video.pacing_bps) {
+          // Time each packet exactly, as whole packets per millisecond are too coarse
+          // below 100 Mbit/s, and wait before every batch.
+          ratecontrol_packets_per_wait = 1;
+        }
+
+        auto ratecontrol_time = [&](size_t packets_sent) {
+          return video_pacing_duration(packets_sent, blocksize, session->video.pacing_bps, ratecontrol_packets_in_1ms);
+        };
 
         // Send less than 64K in a single batch.
         // On Windows, batches above 64K seem to bypass SO_SNDBUF regardless of its size,
         // appear in "Other I/O" and begin waiting for interrupts.
         // This gives inconsistent performance so we'd rather avoid it.
-        size_t send_batch_size = 64 * 1024 / blocksize;
+        size_t send_batch_size = std::max<size_t>(1, session->video.max_batch_bytes / blocksize);
         // Also don't exceed 64 packets, which can happen when Moonlight requests
         // unusually small packet size.
         // Generic Segmentation Offload on Linux can't do more than 64.
         send_batch_size = std::min<size_t>(64, send_batch_size);
 
         // Don't ignore the last ratecontrol group of the previous frame
-        auto ratecontrol_frame_start = std::max(ratecontrol_next_frame_start, std::chrono::steady_clock::now());
+        auto &next_frame_start = session->video.pacing_bps ? session->video.next_frame_start : ratecontrol_next_frame_start;
+        auto ratecontrol_frame_start = std::max(next_frame_start, std::chrono::steady_clock::now());
 
         size_t ratecontrol_frame_packets_sent = 0;
         size_t ratecontrol_group_packets_sent = 0;
@@ -1527,7 +1559,7 @@ namespace stream {
           // When a timestamp isn't available (duplicate frames), the timestamp from rate control is used instead.
           bool frame_is_dupe = false;
           if (!packet->frame_timestamp) {
-            packet->frame_timestamp = ratecontrol_next_frame_start;
+            packet->frame_timestamp = next_frame_start;
             frame_is_dupe = true;
           }
           using rtp_tick = std::chrono::duration<uint32_t, std::ratio<1, 90000>>;
@@ -1575,15 +1607,15 @@ namespace stream {
               // Do pacing within the frame.
               // Also trigger pacing before the first send_batch() of the frame
               // to account for the last send_batch() of the previous frame.
-              if (ratecontrol_group_packets_sent >= ratecontrol_packets_in_1ms ||
-                  ratecontrol_frame_packets_sent == 0) {
-                auto due = ratecontrol_frame_start +
-                           std::chrono::duration_cast<std::chrono::nanoseconds>(1ms) *
-                             ratecontrol_frame_packets_sent / ratecontrol_packets_in_1ms;
+              if (ratecontrol_group_packets_sent >= ratecontrol_packets_per_wait || ratecontrol_frame_packets_sent == 0) {
+                auto due = ratecontrol_frame_start + ratecontrol_time(ratecontrol_frame_packets_sent);
 
                 auto now = std::chrono::steady_clock::now();
                 if (now < due) {
                   timer->sleep_for(due - now);
+                } else if (session->video.pacing_bps) {
+                  // Running late, e.g. after FEC encoding: shift the schedule instead of catching up in a burst
+                  ratecontrol_frame_start += now - due;
                 }
 
                 ratecontrol_group_packets_sent = 0;
@@ -1622,9 +1654,7 @@ namespace stream {
           }
 
           // remember this in case the next frame comes immediately
-          ratecontrol_next_frame_start = ratecontrol_frame_start +
-                                         std::chrono::duration_cast<std::chrono::nanoseconds>(1ms) *
-                                           ratecontrol_frame_packets_sent / ratecontrol_packets_in_1ms;
+          next_frame_start = ratecontrol_frame_start + ratecontrol_time(ratecontrol_frame_packets_sent);
 
           frame_network_latency_logger.second_point_now_and_log();
 
@@ -1646,6 +1676,22 @@ namespace stream {
     }
 
     shutdown_event->raise(true);
+  }
+
+  void videoBroadcastThread(udp::socket &sock) {
+    if (!config::stream.pacing_max_bitrate_kbps) {
+      videoSendThread(sock, mail::man->queue<video::packet_t>(mail::video_packets), nullptr);
+      return;
+    }
+
+    // Waiting between the batches of a slowly paced client must not delay other clients' frames
+    auto paced_packets = mail::man->queue<video::packet_t>(mail::paced_video_packets);
+    std::thread paced_thread {videoSendThread, std::ref(sock), paced_packets, nullptr};
+
+    videoSendThread(sock, mail::man->queue<video::packet_t>(mail::video_packets), paced_packets);
+
+    paced_packets->stop();
+    paced_thread.join();
   }
 
   void audioBroadcastThread(udp::socket &sock) {
@@ -1917,7 +1963,7 @@ namespace stream {
     session->video.qos = platf::enable_socket_qos(ref->video_sock.native_handle(), address, session->video.peer.port(), platf::qos_data_type_e::video, session->config.videoQosType != 0);
 
     BOOST_LOG(debug) << "Start capturing Video"sv;
-    video::capture(session->mail, session->config.monitor, session);
+    video::capture(session->mail, session->config.monitor, session->shared_from_this());
   }
 
   void audioThread(session_t *session) {
@@ -2083,6 +2129,8 @@ namespace stream {
         platf::streaming_will_stop();
       }
 
+      // Queued frames can retain the session after join; release the broadcast on this thread.
+      session.broadcast_ref.release();
       BOOST_LOG(debug) << "Session ended"sv;
     }
 
@@ -2109,6 +2157,44 @@ namespace stream {
 
       session.audio.peer.address(addr);
       session.audio.peer.port(0);
+
+      session.video.pacing_bps = 0;
+      session.video.max_batch_bytes = 64 * 1024;
+      session.video.next_frame_start = std::chrono::steady_clock::now();
+
+      const auto &paced_ips = config::stream.pacing_client_ips;
+      const auto client_ip = net::addr_to_normalized_string(addr);
+      bool paced_client = paced_ips.empty();
+      for (const auto &configured_ip : paced_ips) {
+        boost::system::error_code ec;
+        auto configured_addr = boost::asio::ip::make_address(boost::algorithm::trim_copy(configured_ip), ec);
+        if (ec) {
+          BOOST_LOG(warning) << "Invalid pacing_client_ips address: "sv << configured_ip;
+        } else if (net::addr_to_normalized_string(configured_addr) == client_ip) {
+          paced_client = true;
+        }
+      }
+
+      if (paced_client) {
+        session.video.max_batch_bytes = config::stream.video_max_batch_size_kb * 1024;
+
+        if (config::stream.pacing_max_bitrate_kbps > 0) {
+          session.video.pacing_bps = config::stream.pacing_max_bitrate_kbps * 1000ull;
+
+          // A pacer slower than the video plus FEC would fall further behind with every frame
+          auto min_bps = session.config.monitor.bitrate * 1000ull * (100 + config::stream.fec_percentage) / 100 * 110 / 100;
+          if (session.video.pacing_bps < min_bps) {
+            BOOST_LOG(warning) << "pacing_max_bitrate_kbps is too low for this stream, using "sv << min_bps / 1000 << " kbps"sv;
+            session.video.pacing_bps = min_bps;
+          }
+        }
+
+        if (session.video.pacing_bps || session.video.max_batch_bytes != 64 * 1024) {
+          BOOST_LOG(info) << "Video pacing for ["sv << client_ip << "]: "sv
+                          << (session.video.pacing_bps ? std::to_string(session.video.pacing_bps / 1000) + " kbps" : "default rate"s)
+                          << ", batches up to "sv << session.video.max_batch_bytes / 1024 << " KB"sv;
+        }
+      }
 
       session.pingTimeout = std::chrono::steady_clock::now() + config::stream.ping_timeout;
 

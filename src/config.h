@@ -171,6 +171,11 @@ namespace config {
 
     int fec_percentage;
 
+    // Slower video pacing and smaller batches for clients on slow links, e.g. 100 Mbit/s Ethernet
+    int pacing_max_bitrate_kbps;  // 0 = default LAN pacing
+    int video_max_batch_size_kb;
+    std::vector<std::string> pacing_client_ips;  // Empty = all clients
+
     // Video encryption settings for LAN and WAN streams
     int lan_encryption_mode;
     int wan_encryption_mode;

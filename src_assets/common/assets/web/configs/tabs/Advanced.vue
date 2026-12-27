@@ -20,6 +20,24 @@ const config = ref(props.config)
       <div class="form-text">{{ $t('config.fec_percentage_desc') }}</div>
     </div>
 
+    <div class="mb-3">
+      <label for="pacing_max_bitrate_kbps" class="form-label">{{ $t('config.pacing_max_bitrate_kbps') }}</label>
+      <input type="number" class="form-control" id="pacing_max_bitrate_kbps" min="0" max="10000000" v-model="config.pacing_max_bitrate_kbps" />
+      <div class="form-text">{{ $t('config.pacing_max_bitrate_kbps_desc') }}</div>
+    </div>
+
+    <div class="mb-3">
+      <label for="video_max_batch_size_kb" class="form-label">{{ $t('config.video_max_batch_size_kb') }}</label>
+      <input type="number" class="form-control" id="video_max_batch_size_kb" min="1" max="64" v-model="config.video_max_batch_size_kb" />
+      <div class="form-text">{{ $t('config.video_max_batch_size_kb_desc') }}</div>
+    </div>
+
+    <div class="mb-3">
+      <label for="pacing_client_ips" class="form-label">{{ $t('config.pacing_client_ips') }}</label>
+      <input type="text" class="form-control" id="pacing_client_ips" placeholder="[192.168.1.50]" v-model="config.pacing_client_ips" />
+      <div class="form-text">{{ $t('config.pacing_client_ips_desc') }}</div>
+    </div>
+
     <!-- Quantization Parameter -->
     <div class="mb-3">
       <label for="qp" class="form-label">{{ $t('config.qp') }}</label>
